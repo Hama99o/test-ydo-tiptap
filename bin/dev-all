@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -e
+
+echo "Starting Rails backend on port 3000..."
+cd "$(dirname "$0")/.."
+bundle exec rails server -p 3000 &
+RAILS_PID=$!
+
+echo "Starting Vue frontend on port 5173..."
+cd frontend
+npx vite --port 5173 &
+VITE_PID=$!
+
+trap "kill $RAILS_PID $VITE_PID 2>/dev/null; exit" SIGINT SIGTERM
+
+wait

@@ -1,0 +1,11 @@
+# Read about fixtures at https://api.rubyonrails.org/classes/ActiveRecord/FixtureSet.html
+
+one:
+  title: MyString
+  content_json: MyText
+  ydoc_binary: 
+
+two:
+  title: MyString
+  content_json: MyText
+  ydoc_binary: 
