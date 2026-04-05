@@ -26,17 +26,32 @@ export class ActionCableProvider {
   private cable: Cable
   private subscription: CableSubscription | null = null
   private synced = false
+  private connected = false
   private clientId: string
+  private getContentJson: (() => string) | null = null
+  private onSync: (() => void) | null = null
+  private onConnect: (() => void) | null = null
+  private onDisconnect: (() => void) | null = null
+  private pendingUpdates: Uint8Array[] = []
 
   private _boundOnDocUpdate: (update: Uint8Array, origin: unknown) => void
   private _boundOnAwarenessUpdate: () => void
 
-  constructor(doc: Y.Doc, cable: Cable, documentId: number) {
+  constructor(doc: Y.Doc, cable: Cable, documentId: number, options?: {
+    getContentJson?: () => string
+    onSync?: () => void
+    onConnect?: () => void
+    onDisconnect?: () => void
+  }) {
     this.doc = doc
     this.awareness = new Awareness(doc)
     this.documentId = documentId
     this.cable = cable
     this.clientId = Math.random().toString(36).substring(2, 15)
+    this.getContentJson = options?.getContentJson || null
+    this.onSync = options?.onSync || null
+    this.onConnect = options?.onConnect || null
+    this.onDisconnect = options?.onDisconnect || null
 
     this._boundOnDocUpdate = this.onDocUpdate.bind(this)
     this._boundOnAwarenessUpdate = this.onAwarenessUpdate.bind(this)
@@ -52,10 +67,15 @@ export class ActionCableProvider {
       {
         connected: () => {
           console.log('[ActionCableProvider] Connected to document', this.documentId)
+          this.connected = true
+          this.flushPendingUpdates()
+          this.onConnect?.()
         },
         disconnected: () => {
           console.log('[ActionCableProvider] Disconnected')
           this.synced = false
+          this.connected = false
+          this.onDisconnect?.()
         },
         received: (data: unknown) => {
           this.onReceive(data as Record<string, unknown>)
@@ -73,10 +93,14 @@ export class ActionCableProvider {
         const encoded = data.data as string
         if (encoded && encoded.length > 0) {
           const update = base64ToUint8Array(encoded)
-          Y.applyUpdate(this.doc, update)
+          console.log('[ActionCableProvider] sync_step1: applying', update.length, 'bytes')
+          Y.applyUpdate(this.doc, update, 'remote')
+          const frag = this.doc.getXmlFragment('default')
+          console.log('[ActionCableProvider] After sync_step1: XmlFragment length=', frag.length, 'content=', JSON.stringify(frag.toJSON()))
         }
         this.synced = true
         console.log('[ActionCableProvider] Initial sync complete')
+        this.onSync?.()
         break
       }
       case 'sync_update': {
@@ -100,18 +124,43 @@ export class ActionCableProvider {
 
   private onDocUpdate(update: Uint8Array, origin: unknown) {
     if (origin === 'remote') return
+
+    if (!this.subscription || !this.connected) {
+      console.log('[ActionCableProvider] Queuing update (not connected yet), size:', update.byteLength)
+      this.pendingUpdates.push(update)
+      return
+    }
+
+    this.sendUpdate(update)
+  }
+
+  private sendUpdate(update: Uint8Array) {
     if (!this.subscription) return
 
     const encoded = uint8ArrayToBase64(update)
-    this.subscription.perform('receive', {
+    console.log('[ActionCableProvider] Sending sync_update to server, encoded length:', encoded.length)
+    const payload: Record<string, unknown> = {
       type: 'sync_update',
       data: encoded,
       client_id: this.clientId
-    })
+    }
+    if (this.getContentJson) {
+      payload.content_json = this.getContentJson()
+    }
+    this.subscription.perform('receive', payload)
+  }
+
+  private flushPendingUpdates() {
+    if (this.pendingUpdates.length === 0) return
+
+    console.log('[ActionCableProvider] Flushing', this.pendingUpdates.length, 'pending updates')
+    const merged = Y.mergeUpdates(this.pendingUpdates)
+    this.pendingUpdates = []
+    this.sendUpdate(merged)
   }
 
   private onAwarenessUpdate() {
-    if (!this.subscription) return
+    if (!this.subscription || !this.connected) return
 
     const update = encodeAwarenessUpdate(this.awareness, [this.doc.clientID])
     this.subscription.perform('receive', {

@@ -1,0 +1,13 @@
+services:
+  web:
+    build: .
+    container_name: test-ydo-tiptap-container
+    ports:
+      - "3000:3000"
+    volumes:
+      - db_data:/rails/storage
+    environment:
+      - SECRET_KEY_BASE=placeholder_change_me_in_production_1234567890abcdef
+
+volumes:
+  db_data:

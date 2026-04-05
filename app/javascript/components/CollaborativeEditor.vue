@@ -8,7 +8,7 @@
         size="small"
         class="ml-2"
       >
-        {{ connected ? 'Connected' : 'Disconnected' }}
+        {{ connected ? "Connected" : "Disconnected" }}
       </v-chip>
       <v-chip
         v-for="user in collaborators"
@@ -24,54 +24,14 @@
     <v-divider />
 
     <v-card-text class="editor-wrapper">
-      <div v-if="editor" class="toolbar mb-2">
-        <v-btn-group density="compact" variant="outlined">
-          <v-btn
-            @click="editor!.chain().focus().toggleBold().run()"
-            :active="editor!.isActive('bold')"
-            icon="mdi-format-bold"
-            size="small"
-          />
-          <v-btn
-            @click="editor!.chain().focus().toggleItalic().run()"
-            :active="editor!.isActive('italic')"
-            icon="mdi-format-italic"
-            size="small"
-          />
-          <v-btn
-            @click="editor!.chain().focus().toggleStrike().run()"
-            :active="editor!.isActive('strike')"
-            icon="mdi-format-strikethrough"
-            size="small"
-          />
-          <v-btn
-            @click="editor!.chain().focus().toggleBulletList().run()"
-            :active="editor!.isActive('bulletList')"
-            icon="mdi-format-list-bulleted"
-            size="small"
-          />
-          <v-btn
-            @click="editor!.chain().focus().toggleOrderedList().run()"
-            :active="editor!.isActive('orderedList')"
-            icon="mdi-format-list-numbered"
-            size="small"
-          />
-          <v-btn
-            @click="editor!.chain().focus().toggleHeading({ level: 2 }).run()"
-            :active="editor!.isActive('heading', { level: 2 })"
-            icon="mdi-format-header-2"
-            size="small"
-          />
-          <v-btn
-            @click="editor!.chain().focus().toggleBlockquote().run()"
-            :active="editor!.isActive('blockquote')"
-            icon="mdi-format-quote-close"
-            size="small"
-          />
-        </v-btn-group>
-      </div>
-
-      <editor-content :editor="editor" class="tiptap-editor" />
+      <svn-pro-tiptap
+        v-if="providerReady"
+        ref="svnProTiptapRef"
+        :auto-focus="false"
+        :with-border="false"
+        :collaboration="collaborationConfig"
+        class="h-full"
+      />
     </v-card-text>
 
     <v-divider />
@@ -89,122 +49,177 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, computed } from 'vue'
-import { Editor, EditorContent } from '@tiptap/vue-3'
-import StarterKit from '@tiptap/starter-kit'
-import Collaboration from '@tiptap/extension-collaboration'
-import CollaborationCursor from '@tiptap/extension-collaboration-cursor'
-import * as Y from 'yjs'
-import { ActionCableProvider } from '@/composables/ActionCableProvider'
+import {
+  ref,
+  shallowRef,
+  onMounted,
+  onBeforeUnmount,
+  computed,
+  markRaw,
+} from "vue";
+import { SvnProTiptap } from "svn-ui-library";
+import * as Y from "yjs";
+import { ActionCableProvider } from "@/composables/ActionCableProvider";
+import { createConsumer } from "@rails/actioncable";
 
-import { createConsumer } from '@rails/actioncable'
+/**
+ * y-rb (Ruby) can only store XML element attributes as strings.
+ * ProseMirror expects native types (numbers, arrays, null).
+ * String "1" for colspan causes `col += "1"` → string concatenation → broken table map.
+ * This function walks the Y.Doc XML tree and parses string values back to native types.
+ */
+function fixYDocAttributeTypes(doc: Y.Doc, field: string) {
+  const fragment = doc.getXmlFragment(field);
+  if (!fragment || fragment.length === 0) return;
+
+  doc.transact(() => {
+    walkAndFixElement(fragment);
+  }, "fixAttrs");
+}
+
+function walkAndFixElement(parent: Y.XmlFragment | Y.XmlElement) {
+  for (let i = 0; i < parent.length; i++) {
+    const child = parent.get(i);
+    if (child instanceof Y.XmlElement) {
+      fixElementAttrs(child);
+      walkAndFixElement(child);
+    }
+  }
+}
+
+function fixElementAttrs(element: Y.XmlElement) {
+  const attrs = element.getAttributes();
+  for (const [key, value] of Object.entries(attrs)) {
+    if (typeof value !== "string") continue;
+
+    // Remove empty strings — let ProseMirror use schema defaults (typically null)
+    if (value === "") {
+      element.removeAttribute(key);
+      continue;
+    }
+
+    // Parse JSON values: "1" → 1, "[306]" → [306], "null" → null, "true" → true
+    try {
+      const parsed = JSON.parse(value);
+      if (typeof parsed !== "string") {
+        element.setAttribute(key, parsed);
+      }
+    } catch {
+      // Not valid JSON (plain text, CSS, URLs) — keep as string
+    }
+  }
+}
 
 const props = defineProps<{
-  documentId: number
-}>()
+  documentId: number;
+}>();
 
-const editor = ref<Editor | null>(null)
-const connected = ref(false)
+const svnProTiptapRef = ref<InstanceType<typeof SvnProTiptap> | null>(null);
+const connected = ref(false);
+const providerReady = ref(false);
+
 const editorJson = computed(() => {
-  if (!editor.value) return '{}'
-  return JSON.stringify(editor.value.getJSON(), null, 2)
-})
+  const editor = svnProTiptapRef.value?.editor;
+  if (!editor) return "{}";
+  return JSON.stringify(editor.getJSON(), null, 2);
+});
 
-const collaborators = ref<Array<{ clientId: number; name: string; color: string }>>([])
+const collaborators = ref<
+  Array<{ clientId: number; name: string; color: string }>
+>([]);
 
-const COLORS = ['#958DF1', '#F98181', '#FBBC88', '#FAF594', '#70CFF8', '#94FADB', '#B9F18D']
-const NAMES = ['Alice', 'Bob', 'Carol', 'Dave', 'Eve', 'Frank', 'Grace']
+const COLORS = [
+  "#958DF1",
+  "#F98181",
+  "#FBBC88",
+  "#FAF594",
+  "#70CFF8",
+  "#94FADB",
+  "#B9F18D",
+];
+const NAMES = ["Alice", "Bob", "Carol", "Dave", "Eve", "Frank", "Grace"];
 
-let ydoc: Y.Doc | null = null
-let provider: ActionCableProvider | null = null
+const ydoc = shallowRef<Y.Doc | null>(null);
+const provider = shallowRef<ActionCableProvider | null>(null);
 
-function getRandomName() {
-  return NAMES[Math.floor(Math.random() * NAMES.length)]
-}
+const userName = NAMES[Math.floor(Math.random() * NAMES.length)];
+const userColor = COLORS[Math.floor(Math.random() * COLORS.length)];
 
-function getRandomColor() {
-  return COLORS[Math.floor(Math.random() * COLORS.length)]
-}
+const collaborationConfig = computed(() => {
+  if (!ydoc.value || !provider.value) return undefined;
+
+  return {
+    document: ydoc.value,
+    field: "default",
+    provider: provider.value,
+    caret: {
+      user: {
+        name: userName,
+        color: userColor,
+      },
+    },
+  };
+});
 
 onMounted(() => {
-  ydoc = new Y.Doc()
+  const doc = markRaw(new Y.Doc());
+  ydoc.value = doc;
 
-  // Create ActionCable consumer
-  const wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/cable`
-  const cable = createConsumer(wsUrl)
+  const wsUrl = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/cable`;
+  const cable = createConsumer(wsUrl);
 
-  provider = new ActionCableProvider(ydoc, cable as any, props.documentId)
-  connected.value = true
+  const p = markRaw(
+    new ActionCableProvider(doc, cable as any, props.documentId, {
+      getContentJson: () =>
+        JSON.stringify(svnProTiptapRef.value?.editor?.getJSON() ?? {}),
+      onSync: () => {
+        console.log(
+          "[CollaborativeEditor] Sync complete, fixing Y.Doc attribute types",
+        );
+        fixYDocAttributeTypes(doc, "default");
+        console.log("[CollaborativeEditor] Rendering editor");
+        providerReady.value = true;
+      },
+      onConnect: () => {
+        connected.value = true;
+      },
+      onDisconnect: () => {
+        connected.value = false;
+      },
+    }),
+  );
+  provider.value = p;
 
-  const userName = getRandomName()
-  const userColor = getRandomColor()
-
-  // Set awareness local state
-  provider.awareness.setLocalStateField('user', {
+  p.awareness.setLocalStateField("user", {
     name: userName,
-    color: userColor
-  })
+    color: userColor,
+  });
 
-  // Track collaborators
-  provider.awareness.on('change', () => {
-    const states = provider!.awareness.getStates()
-    const users: Array<{ clientId: number; name: string; color: string }> = []
+  p.awareness.on("change", () => {
+    const states = p.awareness.getStates();
+    const users: Array<{ clientId: number; name: string; color: string }> = [];
     states.forEach((state, clientId) => {
-      if (clientId !== ydoc!.clientID && state.user) {
+      if (clientId !== doc.clientID && state.user) {
         users.push({
           clientId,
           name: state.user.name,
-          color: state.user.color
-        })
+          color: state.user.color,
+        });
       }
-    })
-    collaborators.value = users
-  })
-
-  editor.value = new Editor({
-    extensions: [
-      StarterKit.configure({
-        history: false // Handled by Yjs
-      }),
-      Collaboration.configure({
-        document: ydoc
-      }),
-      CollaborationCursor.configure({
-        provider: provider as any
-      })
-    ]
-  })
-})
+    });
+    collaborators.value = users;
+  });
+});
 
 onBeforeUnmount(() => {
-  editor.value?.destroy()
-  provider?.destroy()
-  ydoc?.destroy()
-})
+  provider.value?.destroy();
+  ydoc.value?.destroy();
+});
 </script>
 
 <style>
-.tiptap-editor .tiptap {
-  border: 1px solid #ccc;
-  border-radius: 4px;
-  padding: 16px;
+.editor-wrapper .main-tiptap {
   min-height: 300px;
-  outline: none;
-}
-
-.tiptap-editor .tiptap:focus {
-  border-color: #1976d2;
-}
-
-/* Collaboration cursor styles */
-.collaboration-cursor__caret {
-  border-left: 1px solid #0d0d0d;
-  border-right: 1px solid #0d0d0d;
-  margin-left: -1px;
-  margin-right: -1px;
-  pointer-events: none;
-  position: relative;
-  word-break: normal;
 }
 
 .collaboration-cursor__label {

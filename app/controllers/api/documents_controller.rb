@@ -26,6 +26,20 @@ module Api
       end
     end
 
+    def replace_content
+      document = ReplaceYdocContent.call(
+        document_id: params[:id],
+        content_json: params.require(:content_json)
+      )
+      render json: {
+        id: document.id,
+        title: document.title,
+        content_json: document.content_json,
+        ydoc_binary_size: document.ydoc_binary&.bytesize,
+        updated_at: document.updated_at
+      }
+    end
+
     private
 
     def document_params

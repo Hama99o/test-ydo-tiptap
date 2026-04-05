@@ -1,6 +1,10 @@
 Rails.application.routes.draw do
   namespace :api do
-    resources :documents, only: [:index, :show, :create]
+    resources :documents, only: [:index, :show, :create] do
+      member do
+        patch :replace_content
+      end
+    end
   end
 
   # ActionCable mount
