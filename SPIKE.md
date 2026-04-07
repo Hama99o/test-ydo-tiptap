@@ -24,17 +24,17 @@ In our product, AI features need to generate or modify rich-text content (tables
 
 ## Technology Stack
 
-| Layer        | Technology                    | Version   |
-|-------------|-------------------------------|-----------|
-| Editor      | Tiptap (via `SvnProTiptap`)  | —         |
-| CRDT (JS)   | Yjs                          | 13.6.x    |
-| CRDT (Ruby) | y-rb                         | 0.7.0     |
-| Framework   | Rails                        | 8.1.3     |
-| Real-time   | ActionCable (WebSocket)      | built-in  |
-| Frontend    | Vue 3 + Vuetify 3            | 3.5 / 3.8 |
-| Bundler     | Vite (via vite_rails)        | 5.4       |
-| Database    | SQLite3                      | —         |
-| UI Library  | svn-ui-library               | `97854089` on `test-ydoc-build` |
+| Layer       | Technology                  | Version                         |
+| ----------- | --------------------------- | ------------------------------- |
+| Editor      | Tiptap (via `SvnProTiptap`) | —                               |
+| CRDT (JS)   | Yjs                         | 13.6.x                          |
+| CRDT (Ruby) | y-rb                        | 0.7.0                           |
+| Framework   | Rails                       | 8.1.3                           |
+| Real-time   | ActionCable (WebSocket)     | built-in                        |
+| Frontend    | Vue 3 + Vuetify 3           | 3.5 / 3.8                       |
+| Bundler     | Vite (via vite_rails)       | 5.4                             |
+| Database    | SQLite3                     | —                               |
+| UI Library  | svn-ui-library              | `97854089` on `test-ydoc-build` |
 
 ---
 
@@ -148,10 +148,12 @@ The sync flow between browser and server:
 ```
 
 **DocumentChannel** (server side):
+
 - On `subscribed`: sends the full `ydoc_binary` as `sync_step1` to the connecting client.
 - On `sync_update`: decodes the incremental update, applies it to the document via `apply_update`, broadcasts to all other clients.
 
 **ActionCableProvider** (client side):
+
 - On `sync_step1`: applies the full state to the local `Y.Doc` via `Y.applyUpdate()`.
 - On local doc change: encodes the update and sends it to the server as `sync_update`.
 - **Pending queue**: Updates generated before the WebSocket is connected are queued and flushed once connected (critical for attribute type fixes — see "Problems Solved" below).
@@ -162,13 +164,13 @@ The sync flow between browser and server:
 
 ```typescript
 const collaborationConfig = {
-  document: ydoc,         // Y.Doc instance
-  field: "default",       // Root type name (matches XmlFragment)
-  provider: provider,     // ActionCableProvider (needs .awareness)
+  document: ydoc, // Y.Doc instance
+  field: "default", // Root type name (matches XmlFragment)
+  provider: provider, // ActionCableProvider (needs .awareness)
   caret: {
-    user: { name: "Alice", color: "#958DF1" }
-  }
-}
+    user: { name: "Alice", color: "#958DF1" },
+  },
+};
 ```
 
 ```html
@@ -253,59 +255,64 @@ Tiptap JSON                    Y.Doc XmlFragment              Binary (ydoc_binar
 ```
 
 **Step 1 — Parse and normalize** the input JSON:
-  - Accept either a JSON string or a Ruby Hash.
-  - Deep-stringify all keys.
-  - Parse any JSON-encoded string values back to their native types (handles edge cases from serialized data).
+
+- Accept either a JSON string or a Ruby Hash.
+- Deep-stringify all keys.
+- Parse any JSON-encoded string values back to their native types (handles edge cases from serialized data).
 
 **Step 2 — Clean tables** (if present):
-  - Detect the correct column count from the header row.
-  - Trim excess empty cells (AI sometimes generates extra columns).
-  - Fix `colspan`/`rowspan` values less than 1 → set to 1.
+
+- Detect the correct column count from the header row.
+- Trim excess empty cells (AI sometimes generates extra columns).
+- Fix `colspan`/`rowspan` values less than 1 → set to 1.
 
 **Step 3 — Build the Y.Doc XML tree**:
-  - Create a new `Y::Doc` and get its `XmlFragment("default")`.
-  - Recursively walk the JSON tree:
-    - **Elements** (paragraph, heading, table, tableRow, tableCell, etc.): Create `XmlElement` nodes via `parent << node_type`, set attributes.
-    - **Text nodes**: Insert via `parent.push_text(content)`, then apply marks (bold, italic, link, etc.) via `xml_text.format(offset, length, attrs)`.
+
+- Create a new `Y::Doc` and get its `XmlFragment("default")`.
+- Recursively walk the JSON tree:
+  - **Elements** (paragraph, heading, table, tableRow, tableCell, etc.): Create `XmlElement` nodes via `parent << node_type`, set attributes.
+  - **Text nodes**: Insert via `parent.push_text(content)`, then apply marks (bold, italic, link, etc.) via `xml_text.format(offset, length, attrs)`.
 
 **Step 4 — Serialize attributes**:
-  - y-rb can only store **string** attribute values on XML elements (this is a Rust/FFI limitation).
-  - Numbers → `"1"`, Arrays → `"[306]"` (JSON string), `nil` → skip (omit attribute).
+
+- y-rb can only store **string** attribute values on XML elements (this is a Rust/FFI limitation).
+- Numbers → `"1"`, Arrays → `"[306]"` (JSON string), `nil` → skip (omit attribute).
 
 **Step 5 — Save**:
-  - `doc.full_diff.pack("C*")` → binary string → `ydoc_binary` column.
-  - The original JSON → `content_json` column.
+
+- `doc.full_diff.pack("C*")` → binary string → `ydoc_binary` column.
+- The original JSON → `content_json` column.
 
 ### Supported Tiptap Node Types
 
 The service handles **any** Tiptap node type generically. Some examples:
 
-| Node Type      | Attrs Example                        | Notes                          |
-|---------------|--------------------------------------|--------------------------------|
-| `paragraph`   | —                                    | Most basic block               |
-| `heading`     | `{ level: 2 }`                       | Levels 1-6                     |
-| `bulletList`  | —                                    | Contains `listItem` children   |
-| `orderedList` | `{ start: 1 }`                       | Contains `listItem` children   |
-| `listItem`    | —                                    | Contains paragraphs/lists      |
-| `table`       | —                                    | Contains `tableRow` children   |
-| `tableRow`    | —                                    | Contains cell children         |
-| `tableHeader` | `{ colspan: 1, rowspan: 1, colwidth: [200] }` | Column widths as arrays |
-| `tableCell`   | `{ colspan: 1, rowspan: 1, colwidth: [200] }` | Column widths as arrays |
-| `blockquote`  | —                                    | Contains paragraphs            |
-| `codeBlock`   | `{ language: "ruby" }`              | Code with syntax highlighting  |
-| `image`       | `{ src: "...", alt: "..." }`         | Inline images                  |
+| Node Type     | Attrs Example                                 | Notes                         |
+| ------------- | --------------------------------------------- | ----------------------------- |
+| `paragraph`   | —                                             | Most basic block              |
+| `heading`     | `{ level: 2 }`                                | Levels 1-6                    |
+| `bulletList`  | —                                             | Contains `listItem` children  |
+| `orderedList` | `{ start: 1 }`                                | Contains `listItem` children  |
+| `listItem`    | —                                             | Contains paragraphs/lists     |
+| `table`       | —                                             | Contains `tableRow` children  |
+| `tableRow`    | —                                             | Contains cell children        |
+| `tableHeader` | `{ colspan: 1, rowspan: 1, colwidth: [200] }` | Column widths as arrays       |
+| `tableCell`   | `{ colspan: 1, rowspan: 1, colwidth: [200] }` | Column widths as arrays       |
+| `blockquote`  | —                                             | Contains paragraphs           |
+| `codeBlock`   | `{ language: "ruby" }`                        | Code with syntax highlighting |
+| `image`       | `{ src: "...", alt: "..." }`                  | Inline images                 |
 
 **Text marks** (applied via `format()`):
 
-| Mark          | Attrs Example                     |
-|--------------|-----------------------------------|
-| `bold`       | `true` (no attrs)                 |
-| `italic`     | `true`                            |
-| `underline`  | `true`                            |
-| `strike`     | `true`                            |
-| `code`       | `true`                            |
-| `link`       | `{ href: "https://...", target: "_blank" }` |
-| `textStyle`  | `{ color: "#ff0000" }`           |
+| Mark        | Attrs Example                               |
+| ----------- | ------------------------------------------- |
+| `bold`      | `true` (no attrs)                           |
+| `italic`    | `true`                                      |
+| `underline` | `true`                                      |
+| `strike`    | `true`                                      |
+| `code`      | `true`                                      |
+| `link`      | `{ href: "https://...", target: "_blank" }` |
+| `textStyle` | `{ color: "#ff0000" }`                      |
 
 ---
 
@@ -320,6 +327,7 @@ The service handles **any** Tiptap node type generically. Some examples:
 **Solution (two parts)**:
 
 **Part A — Ruby side** (`serialize_attr` in `ReplaceYdocContent`):
+
 ```ruby
 def serialize_attr(value)
   case value
@@ -333,13 +341,14 @@ end
 
 **Part B — JavaScript side** (`fixYDocAttributeTypes` in `CollaborativeEditor.vue`):
 After receiving the Y.Doc state from the server, we walk the entire XML tree and parse string attributes back to their native types:
+
 ```typescript
 function fixYDocAttributeTypes(doc: Y.Doc, field: string) {
-  const fragment = doc.getXmlFragment(field)
+  const fragment = doc.getXmlFragment(field);
   doc.transact(() => {
     // Walk every XmlElement in the tree
     // "1" → 1 (number), "[306]" → [306] (array), "" → remove
-  }, "fixAttrs")
+  }, "fixAttrs");
 }
 ```
 
@@ -350,6 +359,7 @@ This runs in `onSync` (after receiving `sync_step1` from the server), before the
 **Root cause**: The `fixYDocAttributeTypes` function modifies the Y.Doc, which generates a Y.Doc update. But at the time it runs (during `onSync`), the ActionCable WebSocket is not yet `connected` — so the update was silently dropped. The client's Y.Doc had native-type attributes, but the server's still had string attributes. All subsequent typing updates referenced state the server didn't have → state divergence → content lost on reload.
 
 **Solution**: Added a **pending update queue** to `ActionCableProvider`:
+
 ```typescript
 private pendingUpdates: Uint8Array[] = []
 
@@ -376,6 +386,7 @@ private flushPendingUpdates() {
 **Root cause**: AI-generated JSON sometimes has inconsistent table structures — extra empty cells in some rows, or `colspan: 0` values.
 
 **Solution**: `clean_table` in `ReplaceYdocContent`:
+
 - Detects the correct column count from the header row (cells with actual text content).
 - Trims each row to that column count.
 - Fixes `colspan`/`rowspan` values `< 1` → `1`.
@@ -410,17 +421,17 @@ The `SvnProTiptap` component from svn-ui-library was used **as-is** from the `te
 
 ```typescript
 interface CollaborationConfig {
-  document: Y.Doc          // The shared Y.Doc instance
-  field: string            // Root type name ("default")
+  document: Y.Doc; // The shared Y.Doc instance
+  field: string; // Root type name ("default")
   provider: {
-    awareness: Awareness   // y-protocols Awareness instance
-  }
+    awareness: Awareness; // y-protocols Awareness instance
+  };
   caret: {
     user: {
-      name: string         // Display name for cursor label
-      color: string        // CSS color for cursor
-    }
-  }
+      name: string; // Display name for cursor label
+      color: string; // CSS color for cursor
+    };
+  };
 }
 ```
 
@@ -448,6 +459,7 @@ gem "y-rb", "~> 0.7.0"
 ### Step 3 — Model
 
 Copy the Y.Doc methods from `Document`:
+
 - `initialize_ydoc` — seeds empty Y.Doc binary on new records.
 - `apply_update` — applies incremental updates from clients.
 - `sync_from_binary` / `to_byte_array` — helpers for binary conversion.
@@ -455,12 +467,14 @@ Copy the Y.Doc methods from `Document`:
 ### Step 4 — ActionCable channel
 
 Copy `DocumentChannel`:
+
 - `subscribed` → send `sync_step1` with full binary.
 - `receive` → handle `sync_update` (apply + broadcast) and `awareness` (broadcast only).
 
 ### Step 5 — ActionCableProvider (JavaScript)
 
 Copy `ActionCableProvider.ts`:
+
 - Handles WebSocket connection lifecycle.
 - Sends/receives Y.Doc updates encoded as Base64.
 - Has the pending update queue for attribute type fixes.
@@ -468,13 +482,14 @@ Copy `ActionCableProvider.ts`:
 ### Step 6 — Editor component
 
 Pass the `collaboration` prop to `SvnProTiptap`:
+
 ```typescript
 const collaborationConfig = {
   document: ydoc,
   field: "default",
-  provider: provider,  // must have .awareness
-  caret: { user: { name, color } }
-}
+  provider: provider, // must have .awareness
+  caret: { user: { name, color } },
+};
 ```
 
 ### Step 7 — Backend content injection service
@@ -489,23 +504,23 @@ Copy the `fixYDocAttributeTypes` function. This is required as long as y-rb stor
 
 ## Summary
 
-| Question | Answer |
-|---------|--------|
-| Can we use Y.Doc for collaborative editing? | **Yes.** Yjs + y-rb + ActionCable works. |
-| Can we store the document as binary? | **Yes.** `doc.full_diff.pack("C*")` → binary blob in DB. |
-| Can we update the binary from the backend? | **Yes.** `ReplaceYdocContent` takes Tiptap JSON and produces a Y.Doc binary. |
-| Can AI update the document? | **Yes.** AI generates Tiptap JSON → `ReplaceYdocContent.call(document_id:, content_json:)` → done. |
-| Does it work with tables? | **Yes**, with fixes for y-rb string attributes and table cleanup. |
-| Does it work with all Tiptap node types? | **Yes.** The service is generic — it handles any node type, any attributes, any marks. |
-| What about the svn-ui-library? | Used as-is. The `collaboration` prop was already supported. No logic changes were needed. |
+| Question                                    | Answer                                                                                             |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Can we use Y.Doc for collaborative editing? | **Yes.** Yjs + y-rb + ActionCable works.                                                           |
+| Can we store the document as binary?        | **Yes.** `doc.full_diff.pack("C*")` → binary blob in DB.                                           |
+| Can we update the binary from the backend?  | **Yes.** `ReplaceYdocContent` takes Tiptap JSON and produces a Y.Doc binary.                       |
+| Can AI update the document?                 | **Yes.** AI generates Tiptap JSON → `ReplaceYdocContent.call(document_id:, content_json:)` → done. |
+| Does it work with tables?                   | **Yes**, with fixes for y-rb string attributes and table cleanup.                                  |
+| Does it work with all Tiptap node types?    | **Yes.** The service is generic — it handles any node type, any attributes, any marks.             |
+| What about the svn-ui-library?              | Used as-is. The `collaboration` prop was already supported. No logic changes were needed.          |
 
 ### Key Files
 
-| File | Purpose |
-|------|---------|
-| `app/services/replace_ydoc_content.rb` | **Core service** — Tiptap JSON → Y.Doc binary injection |
-| `app/models/document.rb` | Y.Doc binary storage, sync, and initialization |
-| `app/channels/document_channel.rb` | ActionCable channel for real-time sync |
-| `app/javascript/composables/ActionCableProvider.ts` | Client-side Y.Doc sync over WebSocket |
-| `app/javascript/components/CollaborativeEditor.vue` | Editor wrapper with attribute type fixes |
-| `app/controllers/api/documents_controller.rb` | REST API with `replace_content` endpoint |
+| File                                                | Purpose                                                 |
+| --------------------------------------------------- | ------------------------------------------------------- |
+| `app/services/replace_ydoc_content.rb`              | **Core service** — Tiptap JSON → Y.Doc binary injection |
+| `app/models/document.rb`                            | Y.Doc binary storage, sync, and initialization          |
+| `app/channels/document_channel.rb`                  | ActionCable channel for real-time sync                  |
+| `app/javascript/composables/ActionCableProvider.ts` | Client-side Y.Doc sync over WebSocket                   |
+| `app/javascript/components/CollaborativeEditor.vue` | Editor wrapper with attribute type fixes                |
+| `app/controllers/api/documents_controller.rb`       | REST API with `replace_content` endpoint                |
